@@ -9,6 +9,7 @@ let state = null;
 let autostart = false;
 let busy = false;
 let appVer = "";
+let verBusy = false;
 
 async function refresh() {
   state = await invoke("get_state");
@@ -125,6 +126,35 @@ const actions = {
     });
   },
 
+  async saveVersion() {
+    const input = document.querySelector(".settings input.zcode-ver");
+    if (!input) return;
+    const v = input.value.trim();
+    await guard(async () => {
+      await invoke("set_zcode_version", { version: v });
+      await refresh();
+      toast(v ? t("s.verSaved", { ver: state.zcode_version }) : t("s.verAuto", { ver: state.zcode_version }));
+      render();
+    });
+  },
+
+  async fetchLatestVersion() {
+    if (busy || verBusy) return;
+    verBusy = true;
+    render();
+    try {
+      await guard(async () => {
+        const ver = await invoke("fetch_latest_zcode_version");
+        await invoke("set_zcode_version", { version: ver });
+        await refresh();
+        toast(t("s.verFetched", { ver: state.zcode_version }), "ok");
+      });
+    } finally {
+      verBusy = false;
+      if (state) render();
+    }
+  },
+
   async savePath() {
     const input = document.querySelector(".settings input.zcode-path:not(.auth-proxy)");
     if (!input) return;
@@ -206,6 +236,14 @@ function render() {
         <button class="btn-ghost has-ic" click="actions.importFiles()">${ic("import", 14)} ${t("s.importBtn")}</button>
         <button class="btn-ghost has-ic" click="actions.exportAll()" ${s.accounts.length ? "" : "disabled"}>${ic("exportAll", 14)} ${t("s.exportAllBtn")}</button>
       </div>
+      <label style="margin-top:14px">${t("s.verLabel")}</label>
+      <div class="path-line">
+        <input class="zcode-ver" type="text" value="${esc(s.zcode_version_custom || "")}"
+          placeholder="${esc(t("s.verPh"))}" keydown="onVerKey(event)" ${verBusy ? "disabled" : ""}>
+        <button class="btn-ghost" click="actions.fetchLatestVersion()" ${verBusy ? "disabled" : ""}>${verBusy ? t("s.verFetching") : t("s.fetchLatest")}</button>
+        <button class="btn-ghost" click="actions.saveVersion()" ${verBusy ? "disabled" : ""}>${t("common.save")}</button>
+      </div>
+      <div class="subhint">${t("s.verHint", { current: s.zcode_version, detected: s.zcode_version_detected || s.zcode_version })}</div>
       <label style="margin-top:14px">${t("s.pathLabel")}</label>
       <div class="path-line">
         <input class="zcode-path" type="text" value="${esc(s.zcode_path)}" placeholder="C:\\Program Files\\ZCode\\ZCode.exe" keydown="onPathKey(event)">
@@ -219,6 +257,7 @@ function render() {
 
 window.actions = actions;
 window.onPathKey = (e) => { if (e.key === "Enter") actions.savePath(); };
+window.onVerKey = (e) => { if (e.key === "Enter") actions.saveVersion(); };
 window.onProxyKey = (e) => { if (e.key === "Enter") actions.saveProxy(); };
 installDelegation();
 

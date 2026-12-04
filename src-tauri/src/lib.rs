@@ -913,7 +913,7 @@ async fn reveal_main(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn open_settings(app: AppHandle) -> Result<(), String> {
-    let (w, h) = (520.0, 700.0);
+    let (w, h) = (520.0, 780.0);
     if let Some(win) = app.get_webview_window("settings") {
         center_over_main(&app, &win, w, h);
         let _ = win.show();
@@ -1137,6 +1137,27 @@ async fn pick_zcode_path(app: AppHandle) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
+async fn set_zcode_version(app: AppHandle, version: String) -> Result<(), String> {
+    let normalized = quota::validate_version_override(&version)?;
+    {
+        let _guard = store_guard();
+        let paths = Paths::detect();
+        let mut s = load_settings(&paths);
+        s.zcode_version = normalized;
+        save_settings(&paths, &s)?;
+    }
+    let _ = app.emit("state-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn fetch_latest_zcode_version() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(quota::fetch_latest_zcode_version)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn set_zcode_path(app: AppHandle, path: String) -> Result<(), String> {
     let _guard = store_guard();
     let paths = Paths::detect();
@@ -1209,6 +1230,8 @@ pub fn run() {
             import_sealed,
             pick_zcode_path,
             set_zcode_path,
+            set_zcode_version,
+            fetch_latest_zcode_version,
             launch_zcode,
             open_external,
             open_settings,
