@@ -144,6 +144,9 @@ pub struct Settings {
     pub auto_claim: Option<bool>,
     #[serde(default)]
     pub plain_export: Option<bool>,
+    /// Phiên bản client ZCode gửi kèm request (quota / claim / oauth). None = tự nhận diện.
+    #[serde(default)]
+    pub zcode_version: Option<String>,
 }
 
 impl Settings {
@@ -195,6 +198,12 @@ pub struct AppState {
     pub auth_proxy_on: bool,
     pub auth_proxy_url: Option<String>,
     pub language: String,
+    /// Phiên bản đang dùng cho request (tùy chỉnh, hoặc đã nhận diện / fallback).
+    pub zcode_version: String,
+    /// Bản người dùng nhập. Rỗng = tự nhận diện.
+    pub zcode_version_custom: String,
+    /// Bản đọc từ máy (registry / Info.plist) hoặc hằng số dự phòng.
+    pub zcode_version_detected: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -1579,5 +1588,14 @@ pub fn get_state(paths: &Paths) -> Result<AppState, String> {
         auth_proxy_on: settings.auth_proxy_on.unwrap_or(false),
         auth_proxy_url: settings.auth_proxy_url.clone(),
         language: crate::i18n::current().as_str().to_string(),
+        zcode_version: quota::zcode_app_version(),
+        zcode_version_custom: settings
+            .zcode_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string(),
+        zcode_version_detected: quota::detected_zcode_version(),
     })
 }

@@ -464,6 +464,12 @@ input:focus-visible,
   border-top: 1px solid var(--hairline-soft);
   padding-top: 12px;
 }
+.settings .subhint {
+  font-size: 13px;
+  color: var(--ink-mute);
+  margin-top: 6px;
+  line-height: 1.6;
+}
 
 .gh-row {
   margin-top: 10px;

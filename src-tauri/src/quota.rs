@@ -129,7 +129,7 @@ pub(crate) fn client_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "unknown".to_string())
 }
 
-pub(crate) fn zcode_app_version() -> String {
+pub(crate) fn detected_zcode_version() -> String {
     static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     CACHE
         .get_or_init(|| {
@@ -139,6 +139,110 @@ pub(crate) fn zcode_app_version() -> String {
                 .unwrap_or_else(|| CLIENT_APP_VERSION.to_string())
         })
         .clone()
+}
+
+/// Bản tùy chỉnh trong settings.json thắng bản cài trên máy. Rỗng = tự nhận diện.
+pub(crate) fn zcode_app_version() -> String {
+    let paths = crate::store::Paths::detect();
+    let custom = crate::store::load_settings(&paths).zcode_version;
+    match custom.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => normalize_version(v),
+        None => detected_zcode_version(),
+    }
+}
+
+pub(crate) fn validate_version_override(raw: &str) -> Result<Option<String>, String> {
+    let t = raw.trim().trim_start_matches('v').trim_start_matches('V');
+    if t.is_empty() {
+        return Ok(None);
+    }
+    if !plausible_version(t) {
+        return Err(crate::i18n::trf("err.version.invalid", &[("v", raw.trim())]));
+    }
+    Ok(Some(normalize_version(t)))
+}
+
+fn plausible_version(v: &str) -> bool {
+    let mut parts = v.split('.');
+    let Some(major) = parts.next() else { return false };
+    let Some(minor) = parts.next() else { return false };
+    if !is_num(major) || !is_num(minor) {
+        return false;
+    }
+    match parts.next() {
+        Some(patch) => is_num(patch) && parts.next().is_none(),
+        None => true,
+    }
+}
+
+fn is_num(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub(crate) fn fetch_latest_zcode_version() -> Result<String, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .build();
+    let resp = agent
+        .get("https://zcode.z.ai/en/changelog")
+        .set("User-Agent", "Mozilla/5.0 (compatible; zcode-switch)")
+        .set("Accept", "text/html")
+        .call()
+        .map_err(|e| crate::i18n::trf("err.network", &[("e", &e.to_string())]))?;
+    let body = resp
+        .into_string()
+        .map_err(|e| crate::i18n::trf("err.http.read", &[("e", &e.to_string())]))?;
+    parse_latest_changelog_version(&body)
+        .ok_or_else(|| crate::i18n::tr("err.version.parse"))
+}
+
+/// Bản mới nhất đứng đầu changelog. Ưu tiên trường `"version":"x.y.z"` trong payload.
+pub(crate) fn parse_latest_changelog_version(html: &str) -> Option<String> {
+    const NEEDLES: &[&str] = &[r#""version":""#, r#"\"version\":\""#];
+    for needle in NEEDLES {
+        if let Some(v) = first_version_after(html, needle) {
+            return Some(v);
+        }
+    }
+    first_version_after(html, r#"font-mono text-sm">"#)
+}
+
+fn first_version_after(html: &str, needle: &str) -> Option<String> {
+    let mut rest = html;
+    while let Some(i) = rest.find(needle) {
+        let after = &rest[i + needle.len()..];
+        if let Some(v) = take_version(after) {
+            return Some(v);
+        }
+        rest = &rest[i + needle.len()..];
+    }
+    None
+}
+
+fn take_version(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    if !bytes.first()?.is_ascii_digit() {
+        return None;
+    }
+    let mut end = 0;
+    let mut dots = 0u8;
+    while end < bytes.len() {
+        let c = bytes[end];
+        if c.is_ascii_digit() {
+            end += 1;
+        } else if c == b'.' && dots < 2 {
+            dots += 1;
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    if dots < 1 || end == 0 {
+        return None;
+    }
+    let v = s[..end].trim_end_matches('.');
+    plausible_version(v).then(|| v.to_string())
 }
 
 #[cfg(windows)]
@@ -235,7 +339,7 @@ pub(crate) fn zai_billing_headers_with_mid(token: &str, mid: Option<String>) -> 
 pub(crate) struct OAuthFlowHeaders(pub Vec<(String, String)>);
 
 pub(crate) fn zai_oauth_headers_with_mid(token: &str, mid: Option<String>) -> OAuthFlowHeaders {
-    OAuthFlowHeaders(zai_headers_with_version(CLIENT_APP_VERSION.to_string(), token, mid))
+    OAuthFlowHeaders(zai_headers_with_version(zcode_app_version(), token, mid))
 }
 
 fn zai_headers_with_version(ver: String, token: &str, mid: Option<String>) -> Vec<(String, String)> {
@@ -1512,5 +1616,29 @@ fn normalize_balance(balance_data: &Value) -> QuotaOverview {
         refreshed_at: 0,
         source: String::new(),
         plans: slots,
+    }
+}
+
+#[cfg(test)]
+mod version_parse_tests {
+    use super::{parse_latest_changelog_version, validate_version_override};
+
+    #[test]
+    fn picks_first_version_field() {
+        let html = r#"<span class="font-mono text-sm">9.9.9</span> \"version\":\"4.1.2\" later \"version\":\"4.0.0\""#;
+        assert_eq!(parse_latest_changelog_version(html).as_deref(), Some("4.1.2"));
+    }
+
+    #[test]
+    fn falls_back_to_mono_badge() {
+        let html = r#"<span class="font-mono text-sm">4.1.2</span><span>Released</span>"#;
+        assert_eq!(parse_latest_changelog_version(html).as_deref(), Some("4.1.2"));
+    }
+
+    #[test]
+    fn rejects_junk_and_accepts_v_prefix() {
+        assert!(validate_version_override("not-a-version").is_err());
+        assert_eq!(validate_version_override("  v4.1.2 ").unwrap().as_deref(), Some("4.1.2"));
+        assert_eq!(validate_version_override("").unwrap(), None);
     }
 }
